@@ -1,11 +1,9 @@
 use fungi_stream::IncomingStreams;
 use futures::StreamExt;
-use libp2p::Stream;
-use parking_lot::Mutex;
+use libp2p::{PeerId, Stream};
 use std::net::SocketAddr;
-use std::sync::Arc;
 use thiserror::Error;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 
@@ -23,51 +21,42 @@ pub enum TcpTunnelingError {
 
 type Result<T> = std::result::Result<T, TcpTunnelingError>;
 
-pub async fn listen_p2p_to_port(
+pub(super) enum TunnelAdmission {
+    Admin,
+    Viewer(crate::viewer_leases::ViewerLease),
+}
+
+pub(super) async fn listen_p2p_to_port(
     mut incomings: IncomingStreams,
     target_addr: SocketAddr,
     cancellation_token: CancellationToken,
+    authorize: impl Fn(PeerId) -> Option<TunnelAdmission>,
 ) -> Result<()> {
-    // Store active connection tasks for graceful shutdown
-    let active_tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
-    let active_tasks_for_cleanup = active_tasks.clone();
-
+    // Dropping the listener must also stop its children, including when its task is aborted.
+    let mut active = JoinSet::new();
     loop {
         tokio::select! {
+            _ = cancellation_token.cancelled() => break,
+            Some(_) = active.join_next(), if !active.is_empty() => {},
             stream_result = incomings.next() => {
-                match stream_result {
-                        Some(incoming_stream) => {
-                            let peer_id = incoming_stream.peer_id;
-                            let stream = incoming_stream.stream;
-                        log::debug!("Received stream from {peer_id:?}");
-
-                        let task = tokio::spawn(handle_incoming_stream(stream, target_addr));
-                        active_tasks.lock().push(task);
-
-                        // Clean up completed tasks
-                        active_tasks.lock().retain(|task| !task.is_finished());
+                let Some(incoming) = stream_result else { break };
+                // Recheck after the protocol upgrade: a lease can be revoked while queued.
+                let Some(admission) = authorize(incoming.peer_id) else { continue };
+                active.spawn(async move {
+                    let tunnel = handle_incoming_stream(incoming.stream, target_addr);
+                    match admission {
+                        TunnelAdmission::Admin => tunnel.await,
+                        TunnelAdmission::Viewer(lease) => tokio::select! {
+                            biased;
+                            _ = lease.ended() => {},
+                            _ = tunnel => {},
+                        },
                     }
-                    None => {
-                        log::debug!("Stream listener closed");
-                        break;
-                    }
-                }
-            }
-            _ = cancellation_token.cancelled() => {
-                log::info!("Received cancellation signal, shutting down P2P to port listener");
-                break;
+                });
             }
         }
     }
-
-    // Cancel all active tasks
-    let tasks = std::mem::take(&mut *active_tasks_for_cleanup.lock());
-    for task in tasks {
-        task.abort();
-        let _ = task.await;
-    }
-
-    log::debug!("P2P to port listener stopped gracefully");
+    active.shutdown().await;
     Ok(())
 }
 

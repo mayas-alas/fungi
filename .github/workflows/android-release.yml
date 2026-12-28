@@ -2,7 +2,7 @@ name: "Android Release"
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "!v*-rc.*"]
 
 env:
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

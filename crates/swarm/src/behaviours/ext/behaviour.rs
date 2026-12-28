@@ -59,7 +59,7 @@ impl NetworkBehaviour for Behaviour {
         _: &Multiaddr,
         _: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
-        if !self.incoming_allowed_peers().read().contains(&peer) {
+        if !self.admits_connection(peer) {
             return Err(ConnectionDenied::new(NotAllowed { peer }));
         }
 

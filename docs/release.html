@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GNX Hybrid · Release y aceptación</title>
+<style>
+body{max-width:62rem;margin:2rem auto;padding:0 1rem;font:1rem/1.55 system-ui,sans-serif;color:#202024;background:#fff}dt{margin-top:1rem}dd{margin:.25rem 0 0}strong[data-state]{padding:.15rem .4rem;border-radius:.25rem}.verified{background:#d9f4e3}.pending{background:#fff0bf}.outside{background:#e7e7ef}
+</style>
+</head>
+<body>
+<main>
+<h1>GNX Hybrid: release y aceptación</h1>
+<p><a href="https://github.com/gnx-lab/gnx-hybrid">GNX Lab / GNX Hybrid</a> mantiene y entrega su propio ejecutable <code>fungi</code>. Este registro distingue lo observado de lo pendiente. No registra ni cierra la aceptación de Quetzalcóatl.</p>
+<h2>Procedencia</h2>
+<ol>
+<li>La fuente del binario distribuido es la revisión etiquetada de este repositorio. Se compila con dependencias bloqueadas y con las características por defecto, incluido WASI.</li>
+<li>La distribución propia se prepara en <a href="https://github.com/gnx-lab/gnx-hybrid/releases">Releases de GNX Hybrid</a>. No se usan descargas, publicación ni Homebrew de upstream como canal propio.</li>
+<li>Registrar por separado la revisión, los artefactos y sus sumas, la compilación por plataforma y la publicación. Un binario local o un artefacto de CI no es un release público.</li>
+</ol>
+<h2>Estado</h2>
+<p><strong data-state="verified" class="verified">Verificado</strong> consta evidencia. <strong data-state="pending" class="pending">Pendiente</strong> falta implementación o evidencia. <strong data-state="outside" class="outside">Fuera de alcance</strong> pertenece a otra entrega.</p>
+<dl>
+<dt><strong data-state="verified" class="verified">Verificado en Linux</strong> Permiso de visor</dt>
+<dd>Las pruebas de este candidato pasaron 15 casos de acceso, concesiones y política. Dos daemons y dos destinos TCP comprobaron que el invitado no puede adjuntar B por nombre con solo A concedido, que retirar A cierra su socket y bloquea otro <code>attach</code>, y que B conserva su flujo sin añadir confianza administrativa.</dd>
+<dt><strong data-state="verified" class="verified">Verificado en Linux</strong> Binario local</dt>
+<dd>El ejecutable de las fuentes propias, construido con <code>cargo build --locked --bin fungi</code> y las características por defecto, informó <code>fungi 0.8.2-rc.1</code> y ejecutó un módulo WASI mínimo. No es un artefacto distribuido ni prueba un visor de extremo a extremo.</dd>
+<dt><strong data-state="verified" class="verified">Verificado en CI</strong> Paquetes Linux y Windows</dt>
+<dd>Se verificaron la suma, la arquitectura y la marca de compilación <code>0.8.2-rc.1:nightly:cb019948843e</code> de los tres paquetes. El ejecutable del paquete Windows se abrió en Windows y ejecutó un módulo WASI mínimo. Los artefactos de la matriz aún no son descargas de release.
+<ul>
+<li>Linux ARM64: <code>b02cb45ef152dc9bde9302fb25da0e22493f204fbfb1f2063e3577ece69e57fe</code></li>
+<li>Linux x86-64: <code>43ab3f97b22697e649f3a2def3a8c44128c664bd012ae7ba9c8d18d846cec098</code></li>
+<li>Windows x86-64: <code>af206904f9bfb8a8041c2c5af1357ba2dfc5ebefd157bcec76b11d3e5350ae5b</code></li>
+</ul>
+</dd>
+<dt><strong data-state="pending" class="pending">Pendiente</strong> Primer release propio</dt>
+<dd>La etiqueta <a href="https://github.com/gnx-lab/gnx-hybrid/tree/v0.8.2-rc.1"><code>v0.8.2-rc.1</code></a> inició la <a href="https://github.com/gnx-lab/gnx-hybrid/actions/runs/52371250928">matriz de escritorio</a>. El primer intento pasó Linux y Windows, pero GitHub canceló los dos trabajos macOS sin asignarles runner; no fue un error de compilación. Se solicitó un reintento de los trabajos pendientes del mismo tag. El borrador requiere las cinco plataformas, sus sumas y el esquema RPC. Usa el perfil aislado <code>.fungi-nightly</code>; no reemplaza el canal estable ni entrega Android.</dd>
+<dt><strong data-state="outside" class="outside">Fuera de alcance</strong> Aceptación B3 instalada</dt>
+<dd>El instalador, la WSL, los Quadlets, el visor completo y la política de salida de red pertenecen a la aceptación de sus componentes y del producto integrado.</dd>
+</dl>
+<h2>Contrato del publicador local</h2>
+<p>El publicador autorizado escribe <code>viewer-leases.json</code> con reemplazo atómico en el perfil del daemon; ningún invitado debe poder escribir en ese perfil. Cada registro contiene <code>peer_id</code>, <code>publication</code> (prefijo <code>qtz-viewer-</code> seguido de 32 dígitos hexadecimales minúsculos) y <code>expires_unix</code>. No reutilizar el identificador al reemitir. En Linux se puede vincular al publicador con <code>owner</code> (<code>pid</code> y <code>start_ticks</code>), en el mismo espacio de PID; si ese proceso termina, se retira el permiso. Los clientes Windows no necesitan un publicador Linux local.</p>
+<p>Un archivo ausente, inválido o ilegible retira las concesiones. Tras leer el cambio, el daemon bloquea nuevas aperturas y cancela los flujos de la concesión retirada sin cancelar las otras. Esto no es la política de salida de 300 s de una microVM ni el vencimiento de una cookie del visor.</p>
+<p>El cliente registra el puerto local y arranca su listener en segundo plano. Un recibo de <code>attach</code> no demuestra que el puerto ya acepte conexiones. La comprobación de acceso tiene que abrir un socket y verificar datos del destino, no solo inspeccionar el recibo.</p>
+</main>
+</body>
+</html>

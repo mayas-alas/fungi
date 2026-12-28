@@ -1,4 +1,7 @@
-use crate::{DeviceService, RuntimeControl};
+use crate::{
+    DeviceService, InboundAccessPolicy, RuntimeControl,
+    viewer_leases::{VIEWER_ENTRY, ViewerLeases},
+};
 use anyhow::Result;
 use fungi_stream::IncomingStreams;
 use fungi_swarm::SwarmControl;
@@ -13,20 +16,32 @@ use libp2p::{
 pub struct ServiceDiscoveryControl {
     swarm_control: SwarmControl,
     runtime_control: RuntimeControl,
+    inbound_access: InboundAccessPolicy,
+    viewer_leases: ViewerLeases,
 }
 
 impl ServiceDiscoveryControl {
-    pub fn new(swarm_control: SwarmControl, runtime_control: RuntimeControl) -> Self {
+    pub(crate) fn new(
+        swarm_control: SwarmControl,
+        runtime_control: RuntimeControl,
+        inbound_access: InboundAccessPolicy,
+        viewer_leases: ViewerLeases,
+    ) -> Self {
         Self {
             swarm_control,
             runtime_control,
+            inbound_access,
+            viewer_leases,
         }
     }
 
     pub fn start(&self) -> Result<()> {
+        let leases = self.viewer_leases.clone();
         let incoming_streams = self
             .swarm_control
-            .accept_incoming_streams(FUNGI_SERVICE_DISCOVERY_PROTOCOL)
+            .accept_scoped_incoming_streams(FUNGI_SERVICE_DISCOVERY_PROTOCOL, move |peer| {
+                leases.can_discover(peer)
+            })
             .map_err(anyhow::Error::from)?;
         let this = self.clone();
         tokio::spawn(async move {
@@ -62,13 +77,31 @@ impl ServiceDiscoveryControl {
 
             let this = self.clone();
             tokio::spawn(async move {
-                let services = match this.runtime_control.list_published_device_services().await {
+                let mut services = match this.runtime_control.list_published_device_services().await
+                {
                     Ok(services) => services,
                     Err(error) => {
                         log::warn!("Failed to list exposed services for discovery: {}", error);
                         Vec::new()
                     }
                 };
+
+                if !this.inbound_access.is_authorized(peer_id) {
+                    services.retain_mut(|service| {
+                        if this
+                            .viewer_leases
+                            .for_publication(peer_id, &service.name)
+                            .is_none()
+                        {
+                            return false;
+                        }
+                        service
+                            .endpoints
+                            .retain(|endpoint| endpoint.name == VIEWER_ENTRY);
+                        service.metadata.icon_url = None;
+                        !service.endpoints.is_empty()
+                    });
+                }
 
                 let payload = match serde_json::to_vec(&services) {
                     Ok(payload) => payload,

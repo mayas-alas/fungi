@@ -9,6 +9,12 @@ use parking_lot::Mutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::port_listen::TunnelAdmission;
+use crate::{
+    InboundAccessPolicy,
+    viewer_leases::{VIEWER_ENTRY, ViewerLeases, is_viewer_publication},
+};
+
 /// State for active forwarding rules
 #[derive(Debug)]
 struct ForwardingRuleState {
@@ -30,14 +36,22 @@ struct ListeningRuleState {
 #[derive(Clone)]
 pub struct TcpTunnelingControl {
     swarm_control: SwarmControl,
+    inbound_access: InboundAccessPolicy,
+    viewer_leases: ViewerLeases,
     forwarding_rules: Arc<Mutex<HashMap<String, ForwardingRuleState>>>,
     listening_rules: Arc<Mutex<HashMap<String, ListeningRuleState>>>,
 }
 
 impl TcpTunnelingControl {
-    pub fn new(swarm_control: SwarmControl) -> Self {
+    pub(crate) fn new(
+        swarm_control: SwarmControl,
+        inbound_access: InboundAccessPolicy,
+        viewer_leases: ViewerLeases,
+    ) -> Self {
         Self {
             swarm_control,
+            inbound_access,
+            viewer_leases,
             forwarding_rules: Arc::new(Mutex::new(HashMap::new())),
             listening_rules: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -133,6 +147,25 @@ impl TcpTunnelingControl {
     /// Add a new listening rule (remote peer -> local port)
     /// async is necessary for tokio::spawn
     pub async fn add_listening_rule(&self, rule: ListeningRule) -> Result<String> {
+        self.add_listener(rule, None).await
+    }
+
+    pub(crate) async fn add_service_listening_rule(
+        &self,
+        rule: ListeningRule,
+        service: &str,
+        entry: &str,
+    ) -> Result<String> {
+        let publication = (entry == VIEWER_ENTRY && is_viewer_publication(service))
+            .then(|| Arc::<str>::from(service));
+        self.add_listener(rule, publication).await
+    }
+
+    async fn add_listener(
+        &self,
+        rule: ListeningRule,
+        publication: Option<Arc<str>>,
+    ) -> Result<String> {
         let rule_id = self.generate_listening_rule_id(&rule);
 
         let mut rules = self.listening_rules.lock();
@@ -151,14 +184,37 @@ impl TcpTunnelingControl {
         let cancellation_token = CancellationToken::new();
         let cancellation_token_clone = cancellation_token.clone();
 
-        // Accept incoming streams before spawning
-        let incomings = self
-            .swarm_control
-            .accept_incoming_streams(listening_protocol)
-            .map_err(|e| anyhow::anyhow!("Failed to accept incoming streams: {}", e))?;
+        let incomings = if let Some(publication) = &publication {
+            let publication = publication.clone();
+            let leases = self.viewer_leases.clone();
+            self.swarm_control
+                .accept_scoped_incoming_streams(listening_protocol, move |peer| {
+                    leases.for_publication(peer, &publication).is_some()
+                })
+        } else {
+            self.swarm_control
+                .accept_incoming_streams(listening_protocol)
+        }
+        .map_err(|e| anyhow::anyhow!("Failed to accept incoming streams: {}", e))?;
 
+        let inbound_access = self.inbound_access.clone();
+        let leases = self.viewer_leases.clone();
         let task_handle = tokio::spawn(async move {
-            super::listen_p2p_to_port(incomings, local_addr, cancellation_token_clone).await
+            super::port_listen::listen_p2p_to_port(
+                incomings,
+                local_addr,
+                cancellation_token_clone,
+                move |peer| {
+                    if inbound_access.is_authorized(peer) {
+                        Some(TunnelAdmission::Admin)
+                    } else {
+                        leases
+                            .for_publication(peer, publication.as_deref()?)
+                            .map(TunnelAdmission::Viewer)
+                    }
+                },
+            )
+            .await
         });
 
         let rule_state = ListeningRuleState {

@@ -116,6 +116,16 @@ impl SwarmControl {
         stream_control.listen(protocol)
     }
 
+    pub fn accept_scoped_incoming_streams(
+        &self,
+        protocol: StreamProtocol,
+        check: impl Fn(PeerId) -> bool + Send + Sync + 'static,
+    ) -> std::result::Result<fungi_stream::IncomingStreams, fungi_stream::AlreadyRegistered> {
+        let mut stream_control = self.stream_control.clone();
+        stream_control
+            .listen_with_allow_list(protocol, fungi_stream::ProtocolAllowList::global_or(check))
+    }
+
     pub fn stop_accepting_incoming_streams(&self, protocol: &StreamProtocol) -> bool {
         let mut stream_control = self.stream_control.clone();
         stream_control.unlisten(protocol)

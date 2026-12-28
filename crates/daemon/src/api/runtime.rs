@@ -465,10 +465,10 @@ impl FungiControl {
     }
 
     pub async fn remote_list_services(&self, peer_id: PeerId) -> Result<ServiceControlResponse> {
-        let lookup = self.get_device_service_snapshot(peer_id, true).await?;
+        let published = self.services().for_device(peer_id).published().await?;
         Ok(ServiceControlResponse::success_services(
             None,
-            serde_json::to_string(&lookup.snapshot.services)?,
+            serde_json::to_string(&published)?,
         ))
     }
 

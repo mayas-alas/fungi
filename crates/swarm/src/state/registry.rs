@@ -144,6 +144,7 @@ pub struct State {
     dial_callback: DialCallback,
     connections: Arc<Mutex<ConnectionIndexes>>,
     incoming_allowed_peers: Arc<RwLock<HashSet<PeerId>>>,
+    scoped_connection_admission: Option<Arc<dyn Fn(PeerId) -> bool + Send + Sync>>,
     next_stream_id: Arc<AtomicU64>,
     stream_state: Arc<Mutex<StreamObservationState>>,
     connectivity_state: Arc<Mutex<ConnectivityState>>,
@@ -155,6 +156,7 @@ impl State {
             dial_callback: Arc::new(Mutex::new(HashMap::new())),
             connections: Arc::new(Mutex::new(ConnectionIndexes::default())),
             incoming_allowed_peers: Arc::new(RwLock::new(incoming_allowed_peers)),
+            scoped_connection_admission: None,
             next_stream_id: Arc::new(AtomicU64::new(0)),
             stream_state: Arc::new(Mutex::new(StreamObservationState::default())),
             connectivity_state: Arc::new(Mutex::new(ConnectivityState::default())),
@@ -167,6 +169,24 @@ impl State {
 
     pub fn incoming_allowed_peers(&self) -> Arc<RwLock<HashSet<PeerId>>> {
         self.incoming_allowed_peers.clone()
+    }
+
+    /// Admit an authenticated peer to the connection without trusting any of its streams.
+    /// Protocol listeners must enforce their own scoped permissions.
+    pub fn with_scoped_connection_admission(
+        mut self,
+        check: impl Fn(PeerId) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.scoped_connection_admission = Some(Arc::new(check));
+        self
+    }
+
+    pub(crate) fn admits_connection(&self, peer: PeerId) -> bool {
+        self.incoming_allowed_peers.read().contains(&peer)
+            || self
+                .scoped_connection_admission
+                .as_ref()
+                .is_some_and(|check| check(peer))
     }
 
     pub fn register_relay_endpoint(&self, relay_addr: Multiaddr) {

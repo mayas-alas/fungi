@@ -77,11 +77,15 @@ pub(crate) async fn sync_service_endpoint_listeners_for_manifest(
         if enabled {
             if existing_rule_id.is_none() {
                 tcp_tunneling
-                    .add_listening_rule(ListeningRule {
-                        host: "127.0.0.1".to_string(),
-                        port: endpoint.host_port,
-                        protocol: Some(endpoint.protocol),
-                    })
+                    .add_service_listening_rule(
+                        ListeningRule {
+                            host: "127.0.0.1".to_string(),
+                            port: endpoint.host_port,
+                            protocol: Some(endpoint.protocol),
+                        },
+                        &manifest.name,
+                        &endpoint.name,
+                    )
                     .await?;
             }
         } else if let Some(rule_id) = existing_rule_id {

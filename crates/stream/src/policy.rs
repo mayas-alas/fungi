@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, fmt, sync::Arc};
 
 use libp2p_identity::PeerId;
 use parking_lot::RwLock;
@@ -21,15 +21,31 @@ impl GlobalAllowPolicy {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub enum ProtocolAllowList {
     // `*` in config / API terms: reuse the outer global allow list as-is.
     #[default]
     InheritGlobal,
     PeerSet(SharedPeerAllowList),
+    GlobalOr(Arc<dyn Fn(PeerId) -> bool + Send + Sync>),
+}
+
+impl fmt::Debug for ProtocolAllowList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InheritGlobal => f.write_str("InheritGlobal"),
+            Self::PeerSet(peers) => f.debug_tuple("PeerSet").field(peers).finish(),
+            Self::GlobalOr(_) => f.write_str("GlobalOr(..)"),
+        }
+    }
 }
 
 impl ProtocolAllowList {
+    /// Admit an additional, scoped role on this listener only. Never extends global trust.
+    pub fn global_or(check: impl Fn(PeerId) -> bool + Send + Sync + 'static) -> Self {
+        Self::GlobalOr(Arc::new(check))
+    }
+
     pub fn inherit_global() -> Self {
         Self::InheritGlobal
     }
@@ -50,21 +66,19 @@ pub(crate) fn authorize_inbound(
     protocol_allow_list: &ProtocolAllowList,
     peer_id: PeerId,
 ) -> Result<(), AuthorizationRejectReason> {
-    // Authorization is intentionally ordered as:
-    // 1. global allow list
-    // 2. protocol-local allow list
-    // so a protocol can only be stricter than the node-wide trust boundary.
-    match global_allow_policy {
-        GlobalAllowPolicy::AllowAll => {}
-        GlobalAllowPolicy::PeerSet(peers) => {
-            if !peers.read().contains(&peer_id) {
-                return Err(AuthorizationRejectReason::RejectedByGlobalAllowList);
-            }
-        }
+    let globally_allowed = match global_allow_policy {
+        GlobalAllowPolicy::AllowAll => true,
+        GlobalAllowPolicy::PeerSet(peers) => peers.read().contains(&peer_id),
+    };
+    if !globally_allowed {
+        return match protocol_allow_list {
+            ProtocolAllowList::GlobalOr(check) if check(peer_id) => Ok(()),
+            _ => Err(AuthorizationRejectReason::RejectedByGlobalAllowList),
+        };
     }
 
     match protocol_allow_list {
-        ProtocolAllowList::InheritGlobal => Ok(()),
+        ProtocolAllowList::InheritGlobal | ProtocolAllowList::GlobalOr(_) => Ok(()),
         ProtocolAllowList::PeerSet(peers) => peers
             .read()
             .contains(&peer_id)
@@ -113,6 +127,26 @@ mod tests {
         assert_eq!(
             authorize_inbound(&global, &protocol, peer),
             Err(AuthorizationRejectReason::RejectedByProtocolAllowList)
+        );
+    }
+
+    #[test]
+    fn scoped_role_does_not_change_the_default_or_stricter_policy() {
+        let guest = PeerId::random();
+        let admin = PeerId::random();
+        let policy = GlobalAllowPolicy::peer_set(shared_allow_list([admin]));
+        let viewer = ProtocolAllowList::global_or(move |p| p == guest);
+        assert!(authorize_inbound(&policy, &viewer, guest).is_ok());
+        assert!(authorize_inbound(&policy, &viewer, admin).is_ok());
+        assert!(authorize_inbound(&policy, &viewer, PeerId::random()).is_err());
+        assert!(authorize_inbound(&policy, &ProtocolAllowList::inherit_global(), guest).is_err());
+        assert!(
+            authorize_inbound(
+                &policy,
+                &ProtocolAllowList::peer_set(shared_allow_list([])),
+                admin
+            )
+            .is_err()
         );
     }
 

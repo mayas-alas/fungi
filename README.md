@@ -43,23 +43,11 @@
 
 Use Fungi for private web apps, file access, APIs, and existing TCP or HTTP services.
 
-## Download
+## GNX Hybrid builds
 
-macOS / Linux quick install:
+[GNX Lab releases](https://github.com/gnx-lab/gnx-hybrid/releases) · [Release and acceptance record](docs/release.html)
 
-```bash
-curl -fsSL https://fungi.rs/install.sh | sh
-```
-
-- Or install with Homebrew using the official Fungi tap (macOS):
-
-```bash
-brew tap enbop/fungi
-brew install fungi
-```
-
-- Or download from [GitHub Releases](https://github.com/enbop/fungi/releases/latest) (Windows/Linux/macOS/Android binaries available)
-- Or see the [install and build guide](https://fungi.rs/docs/install)
+This fork builds its own `fungi` binary. Links to the upstream project below are reference material, not a source of GNX Lab binaries.
 
 ## Documentation
 

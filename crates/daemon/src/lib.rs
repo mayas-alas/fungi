@@ -15,6 +15,7 @@ mod service_endpoints;
 mod service_state;
 mod services;
 mod settings;
+mod viewer_leases;
 
 /// Utilities for spawning ephemeral [`FungiDaemon`] instances in tests.
 ///

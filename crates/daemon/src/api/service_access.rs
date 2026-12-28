@@ -1,11 +1,11 @@
 #[cfg(test)]
 use std::{collections::BTreeMap, net::TcpListener as StdTcpListener};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use fungi_config::tcp_tunneling::ForwardingRule;
 use libp2p::PeerId;
 
-use crate::{FungiControl, service_accesses::restore_saved_service_accesses};
+use crate::{DeviceService, FungiControl, service_accesses::restore_saved_service_accesses};
 
 use super::types::ServiceAccess;
 
@@ -32,17 +32,27 @@ impl FungiControl {
             "local services do not use remote service access listeners"
         );
         let service = self
-            .services()
-            .for_device(peer_id)
-            .service(service_name)
-            .inspect()
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("failed to refresh remote service before attaching access: {error}")
-            })?;
+            .published_service_for_access(peer_id, &service_name)
+            .await?;
         self.service_access()
             .attach(peer_id, service, entry, local_port)
             .await
+    }
+
+    async fn published_service_for_access(
+        &self,
+        peer_id: PeerId,
+        name: &str,
+    ) -> Result<DeviceService> {
+        // A viewer can discover and connect without management or access to a stale snapshot.
+        self.services()
+            .for_device(peer_id)
+            .published()
+            .await
+            .context("failed to refresh remote service before attaching access")?
+            .into_iter()
+            .find(|service| service.name == name)
+            .with_context(|| format!("published service not found: {name}"))
     }
 
     pub async fn restore_saved_service_access_from_snapshots(&self) {
@@ -67,10 +77,7 @@ impl FungiControl {
             return Ok(());
         }
         let service = self
-            .services()
-            .for_device(peer_id)
-            .service(service_name)
-            .inspect()
+            .published_service_for_access(peer_id, &service_name)
             .await?;
         for entry in saved_entries {
             self.service_access()
@@ -431,6 +438,117 @@ mod tests {
                 .to_string()
                 .contains("failed to refresh remote service before attaching access")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn viewer_revocation_does_not_close_another_publication() -> Result<()> {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+            time::{sleep, timeout},
+        };
+
+        const A: &str = "qtz-viewer-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const B: &str = "qtz-viewer-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let client = TestDaemon::spawn().await?;
+        let server = TestDaemon::spawn().await?;
+        let backend_a = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let backend_b = TcpListener::bind(("127.0.0.1", 0)).await?;
+
+        for (name, backend) in [(A, &backend_a), (B, &backend_b)] {
+            server
+                .daemon()
+                .pull_service(exposed_external_manifest(
+                    name,
+                    vec![("viewer", backend.local_addr()?.port())],
+                ))
+                .await?;
+            server.daemon().start_service_by_name(name.into()).await?;
+        }
+
+        let expires_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs()
+            + 60;
+        let lease = |publication| {
+            serde_json::json!({
+                "peer_id": client.peer_id().to_string(),
+                "publication": publication,
+                "expires_unix": expires_unix,
+            })
+        };
+        let replace = |rows: &[serde_json::Value]| -> Result<()> {
+            let file = tempfile::NamedTempFile::new_in(server.fungi_dir())?;
+            std::fs::write(file.path(), serde_json::to_vec(rows)?)?;
+            file.persist(server.fungi_dir().join("viewer-leases.json"))?;
+            Ok(())
+        };
+        let peer = server.peer_id();
+        let attach = |name: &str| {
+            client
+                .daemon()
+                .attach_service_access(peer, name.into(), Some("viewer".into()), None)
+        };
+
+        replace(&[lease(A)])?;
+        timeout(Duration::from_secs(6), async {
+            loop {
+                if client.connect_to(&server).await.is_ok() {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?;
+        client.wait_connected(peer, Duration::from_secs(5)).await?;
+        assert!(attach(B).await.is_err());
+        let open = |access: ServiceAccess| async move {
+            let addr = ("127.0.0.1", access.endpoints[0].local_port);
+            timeout(Duration::from_secs(3), async {
+                loop {
+                    match TcpStream::connect(addr).await {
+                        Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+                            sleep(Duration::from_millis(10)).await;
+                        }
+                        result => return result,
+                    }
+                }
+            })
+            .await?
+        };
+        let mut a = open(attach(A).await?).await?;
+        a.write_all(b"A").await?;
+        let (mut origin_a, _) = timeout(Duration::from_secs(3), backend_a.accept()).await??;
+        assert_eq!(
+            timeout(Duration::from_secs(3), origin_a.read_u8()).await??,
+            b'A'
+        );
+
+        replace(&[lease(A), lease(B)])?;
+        let b = timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(b) = attach(B).await {
+                    break b;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?;
+        let mut b = open(b).await?;
+        b.write_all(b"B").await?;
+        let (mut origin_b, _) = timeout(Duration::from_secs(3), backend_b.accept()).await??;
+        assert_eq!(
+            timeout(Duration::from_secs(3), origin_b.read_u8()).await??,
+            b'B'
+        );
+
+        replace(&[lease(B)])?;
+        assert_eq!(timeout(Duration::from_secs(3), a.read(&mut [0])).await??, 0);
+        assert!(attach(A).await.is_err());
+        origin_b.write_all(b"C").await?;
+        assert_eq!(timeout(Duration::from_secs(3), b.read_u8()).await??, b'C');
+        assert!(server.daemon().list_trusted_devices().is_empty());
         Ok(())
     }
 

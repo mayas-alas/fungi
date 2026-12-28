@@ -1,16 +1,19 @@
-name: "Release"
+name: GNX Hybrid release candidate
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*-rc.*"]
+
+permissions:
+  contents: read
 
 env:
-  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   AWS_LC_SYS_PREBUILT_NASM: "1"
 
 jobs:
-  release_build_and_publish:
-    name: Release build and publish
+  package:
+    if: github.repository == 'gnx-lab/gnx-hybrid'
+    name: Package ${{ matrix.platform-name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -20,27 +23,25 @@ jobs:
             os: ubuntu-22.04
             platform-name: linux-x86_64
           - rust-target: aarch64-unknown-linux-gnu
-            os: ubuntu-22.04
-            cross: true
+            os: ubuntu-22.04-arm
             platform-name: linux-aarch64
           - rust-target: aarch64-apple-darwin
             os: macos-26
             platform-name: macos-aarch64
           - rust-target: x86_64-apple-darwin
-            os: macos-26
+            os: macos-15-intel
             platform-name: macos-x86_64
           - rust-target: x86_64-pc-windows-msvc
             os: windows-latest
             platform-name: windows-x86_64
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Install Linux dependencies
-        if: matrix.os == 'ubuntu-22.04'
+        if: startsWith(matrix.os, 'ubuntu-')
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libayatana-appindicator3-dev protobuf-compiler
@@ -48,13 +49,12 @@ jobs:
       - name: Install macOS dependencies
         if: startsWith(matrix.os, 'macos-')
         run: |
-          brew untap aws/tap || true
           brew install protobuf
 
       - name: Install Windows dependencies (NASM)
         if: matrix.os == 'windows-latest'
         run: |
-          choco install nasm protoc
+          choco install nasm protoc -y
           echo "C:\Program Files\NASM" >> $GITHUB_PATH
         shell: powershell
 
@@ -64,24 +64,29 @@ jobs:
           rustup update stable --no-self-update && rustup default stable
           rustup target add ${{ matrix.rust-target }}
 
-      - name: Install cross
-        if: ${{ matrix.cross }}
-        run: cargo install cross
+      - name: Verify viewer admission and revocation
+        if: matrix.platform-name == 'linux-x86_64'
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          cargo test --locked -p fungi-daemon --lib api::service_access::tests
+          cargo test --locked -p fungi-daemon --lib viewer_leases::tests
+          cargo test --locked -p fungi-stream --lib policy::tests
 
       - name: Build Rust CLI
         shell: bash
         run: |
-          export FUNGI_DIST_CHANNEL="stable"
+          export FUNGI_DIST_CHANNEL="nightly"
           export FUNGI_BUILD_COMMIT="${GITHUB_SHA::12}"
           export FUNGI_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "Building fungi channel=$FUNGI_DIST_CHANNEL commit=$FUNGI_BUILD_COMMIT time=$FUNGI_BUILD_TIME"
 
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            export CROSS_CONTAINER_OPTS="${CROSS_CONTAINER_OPTS:-} -e FUNGI_DIST_CHANNEL=$FUNGI_DIST_CHANNEL -e FUNGI_BUILD_COMMIT=$FUNGI_BUILD_COMMIT -e FUNGI_BUILD_TIME=$FUNGI_BUILD_TIME"
-            cross build --release --bin fungi --target ${{ matrix.rust-target }}
-          else
-            cargo build --release --bin fungi --target ${{ matrix.rust-target }}
-          fi
+          version=$(cargo pkgid --locked -p fungi | sed -E 's/.*[#@]//')
+          test "v$version" = "$GITHUB_REF_NAME"
+          cargo build --locked --release --bin fungi --target ${{ matrix.rust-target }}
+          binary="target/${{ matrix.rust-target }}/release/fungi"
+          case '${{ matrix.rust-target }}' in *-windows-*) binary+=.exe;; esac
+          "$binary" --version | grep -F "$version"
 
       - name: Prepare Artifacts (Linux/macOS)
         if: matrix.os != 'windows-latest'
@@ -114,37 +119,39 @@ jobs:
             shasum -a 256 fungi-${{ matrix.platform-name }}.tar.gz > fungi-${{ matrix.platform-name }}.tar.gz.sha256
           fi
 
-      - name: GH publish
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload -R ${{ github.repository }} --clobber "$GITHUB_REF_NAME" fungi-${{ matrix.platform-name }}.tar.gz
-          gh release upload -R ${{ github.repository }} --clobber "$GITHUB_REF_NAME" fungi-${{ matrix.platform-name }}.tar.gz.sha256
-          
-          if [ -f fungi_daemon.proto ]; then
-            gh release upload -R ${{ github.repository }} --clobber "$GITHUB_REF_NAME" fungi_daemon.proto
-          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fungi-${{ matrix.platform-name }}
+          path: |
+            fungi-${{ matrix.platform-name }}.tar.gz
+            fungi-${{ matrix.platform-name }}.tar.gz.sha256
+            fungi_daemon.proto
+          if-no-files-found: error
 
-  update_homebrew_tap:
-    name: Update Homebrew tap
-    needs: release_build_and_publish
-    permissions: {}
+  draft:
+    name: Create GNX Lab prerelease draft
+    if: github.repository == 'gnx-lab/gnx-hybrid'
+    needs: package
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Trigger tap update
-        env:
-          TAP_REPO_TOKEN: ${{ secrets.TAP_REPO_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fungi-*
+          path: dist
+          merge-multiple: true
+      - name: Verify artifacts and create draft
+        working-directory: dist
+        shell: bash
         run: |
-          if [ -z "$TAP_REPO_TOKEN" ]; then
-            echo "TAP_REPO_TOKEN is not set; skipping tap update."
-            exit 0
-          fi
-
-          payload='{"event_type":"update_fungi_tap","client_payload":{"channel":"stable"}}'
-
-          curl -fsSL -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${TAP_REPO_TOKEN}" \
-            https://api.github.com/repos/enbop/homebrew-fungi/dispatches \
-            -d "$payload"
+          for platform in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64 windows-x86_64; do
+            sha256sum --check "fungi-$platform.tar.gz.sha256"
+          done
+          test -s fungi_daemon.proto
+          notes="GNX Lab desktop candidate built from $GITHUB_SHA. Uses the isolated nightly profile by default. Android and downstream B3 acceptance are not included."
+          gh release create "$GITHUB_REF_NAME" fungi-*.tar.gz fungi-*.tar.gz.sha256 fungi_daemon.proto \
+            --repo gnx-lab/gnx-hybrid --verify-tag --draft --prerelease \
+            --title "GNX Hybrid $GITHUB_REF_NAME" --notes "$notes"

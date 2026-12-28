@@ -32,6 +32,7 @@ use crate::{
     devices::{Devices, DevicesInit},
     service_accesses::ServiceAccesses,
     services::{Services, ServicesInit},
+    viewer_leases::ViewerLeases,
 };
 
 /// Owns the lifecycle of one running daemon instance.
@@ -42,6 +43,7 @@ pub struct FungiDaemon {
     control: FungiControl,
     swarm_task: Option<JoinHandle<()>>,
     direct_address_cache_manager_task: Option<JoinHandle<()>>,
+    viewer_leases_task: Option<JoinHandle<()>>,
 }
 
 impl FungiDaemon {
@@ -82,13 +84,16 @@ impl FungiDaemon {
         trusted_devices_config: TrustedDevicesConfig,
         direct_address_cache: DirectAddressCache,
     ) -> Result<Self> {
+        let viewer_leases = ViewerLeases::default();
+        let connection_leases = viewer_leases.clone();
         let state = State::new(
             trusted_devices_config
                 .trusted_devices
                 .clone()
                 .into_iter()
                 .collect(),
-        );
+        )
+        .with_scoped_connection_admission(move |peer| connection_leases.can_discover(peer));
         let inbound_access =
             InboundAccessPolicy::new(trusted_devices_config, state.incoming_allowed_peers());
         hydrate_device_addresses(&state, &devices_config);
@@ -149,8 +154,12 @@ impl FungiDaemon {
             config.runtime.wasmtime_enabled() && wasmtime_runtime_supported(),
         )?;
         runtime_control.restore_persisted_state().await?;
-        let service_discovery_control =
-            ServiceDiscoveryControl::new(swarm_control.clone(), runtime_control.clone());
+        let service_discovery_control = ServiceDiscoveryControl::new(
+            swarm_control.clone(),
+            runtime_control.clone(),
+            inbound_access.clone(),
+            viewer_leases.clone(),
+        );
         service_discovery_control.start()?;
         let node_capabilities_control = NodeCapabilitiesControl::new(
             swarm_control.clone(),
@@ -159,7 +168,11 @@ impl FungiDaemon {
         );
         node_capabilities_control.start()?;
 
-        let tcp_tunneling_control = TcpTunnelingControl::new(swarm_control.clone());
+        let tcp_tunneling_control = TcpTunnelingControl::new(
+            swarm_control.clone(),
+            inbound_access.clone(),
+            viewer_leases.clone(),
+        );
 
         let service_control_protocol_control = ServiceControlProtocolControl::new(
             swarm_control.clone(),
@@ -173,7 +186,7 @@ impl FungiDaemon {
             ServiceAccesses::new(fungi_home.clone(), tcp_tunneling_control.clone());
         let services = Services::new(ServicesInit {
             local_device_id: device_info.peer_id,
-            fungi_dir: fungi_home,
+            fungi_dir: fungi_home.clone(),
             runtime: runtime_control,
             service_discovery: service_discovery_control,
             service_control: service_control_protocol_control,
@@ -203,6 +216,7 @@ impl FungiDaemon {
             control,
             swarm_task: Some(swarm_task),
             direct_address_cache_manager_task: Some(direct_address_cache_manager_task),
+            viewer_leases_task: Some(viewer_leases.watch(fungi_home)),
         })
     }
 
@@ -219,6 +233,7 @@ impl FungiDaemon {
     pub async fn shutdown(mut self) {
         abort_and_join_task(&mut self.swarm_task).await;
         abort_and_join_task(&mut self.direct_address_cache_manager_task).await;
+        abort_and_join_task(&mut self.viewer_leases_task).await;
     }
 }
 
@@ -226,6 +241,7 @@ impl Drop for FungiDaemon {
     fn drop(&mut self) {
         abort_task(&self.swarm_task);
         abort_task(&self.direct_address_cache_manager_task);
+        abort_task(&self.viewer_leases_task);
     }
 }
 
@@ -269,6 +285,8 @@ async fn restore_local_service_endpoint_listeners(control: &FungiControl) -> Res
                 &mut restored_protocols,
                 endpoint.host_port,
                 endpoint.protocol,
+                &service.name,
+                &endpoint.name,
             )
             .await;
         }
@@ -286,6 +304,8 @@ async fn restore_local_service_endpoint_listeners(control: &FungiControl) -> Res
                 &mut restored_protocols,
                 endpoint.host_port,
                 endpoint.protocol,
+                &manifest.name,
+                &endpoint.name,
             )
             .await;
         }
@@ -363,6 +383,8 @@ async fn restore_service_endpoint_listener(
     restored_protocols: &mut BTreeSet<String>,
     host_port: u16,
     protocol: String,
+    service: &str,
+    entry: &str,
 ) {
     let protocol_key = protocol.clone();
     let already_present = listening_rules.iter().any(|(_, rule)| {
@@ -380,7 +402,10 @@ async fn restore_service_endpoint_listener(
         protocol: Some(protocol),
     };
 
-    match tcp_tunneling_control.add_listening_rule(rule.clone()).await {
+    match tcp_tunneling_control
+        .add_service_listening_rule(rule.clone(), service, entry)
+        .await
+    {
         Ok(rule_id) => listening_rules.push((rule_id, rule)),
         Err(error) => {
             log::warn!(
