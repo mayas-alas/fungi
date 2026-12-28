@@ -25,16 +25,18 @@ body{max-width:62rem;margin:2rem auto;padding:0 1rem;font:1rem/1.55 system-ui,sa
 <dd>Las pruebas de este candidato pasaron 15 casos de acceso, concesiones y política. Dos daemons y dos destinos TCP comprobaron que el invitado no puede adjuntar B por nombre con solo A concedido, que retirar A cierra su socket y bloquea otro <code>attach</code>, y que B conserva su flujo sin añadir confianza administrativa.</dd>
 <dt><strong data-state="verified" class="verified">Verificado en Linux</strong> Binario local</dt>
 <dd>El ejecutable de las fuentes propias, construido con <code>cargo build --locked --bin fungi</code> y las características por defecto, informó <code>fungi 0.8.2-rc.1</code> y ejecutó un módulo WASI mínimo. No es un artefacto distribuido ni prueba un visor de extremo a extremo.</dd>
-<dt><strong data-state="verified" class="verified">Verificado en CI</strong> Paquetes Linux y Windows</dt>
-<dd>Se verificaron la suma, la arquitectura y la marca de compilación <code>0.8.2-rc.1:nightly:cb019948843e</code> de los tres paquetes. El ejecutable del paquete Windows se abrió en Windows y ejecutó un módulo WASI mínimo. Los artefactos de la matriz aún no son descargas de release.
+<dt><strong data-state="verified" class="verified">Verificado en CI</strong> Paquetes de <code>v0.8.2-rc.1</code></dt>
+<dd>Se verificaron la suma, la arquitectura y la marca de compilación <code>0.8.2-rc.1:nightly:cb019948843e</code> de cuatro paquetes. El ejecutable del paquete Windows se abrió en Windows y ejecutó un módulo WASI mínimo. Estos artefactos no son descargas de release ni se reutilizan para otra etiqueta.
 <ul>
 <li>Linux ARM64: <code>b02cb45ef152dc9bde9302fb25da0e22493f204fbfb1f2063e3577ece69e57fe</code></li>
 <li>Linux x86-64: <code>43ab3f97b22697e649f3a2def3a8c44128c664bd012ae7ba9c8d18d846cec098</code></li>
 <li>Windows x86-64: <code>af206904f9bfb8a8041c2c5af1357ba2dfc5ebefd157bcec76b11d3e5350ae5b</code></li>
+<li>macOS Apple Silicon: <code>99c80c45ceddbf1735deee03399ae0f5bcc09a9da6d5f3d0f37bdd81ec541c73</code></li>
 </ul>
 </dd>
 <dt><strong data-state="pending" class="pending">Pendiente</strong> Primer release propio</dt>
-<dd>La etiqueta <a href="https://github.com/gnx-lab/gnx-hybrid/tree/v0.8.2-rc.1"><code>v0.8.2-rc.1</code></a> inició la <a href="https://github.com/gnx-lab/gnx-hybrid/actions/runs/52371250928">matriz de escritorio</a>. El primer intento pasó Linux y Windows, pero GitHub canceló los dos trabajos macOS sin asignarles runner; no fue un error de compilación. Se solicitó un reintento de los trabajos pendientes del mismo tag. El borrador requiere las cinco plataformas, sus sumas y el esquema RPC. Usa el perfil aislado <code>.fungi-nightly</code>; no reemplaza el canal estable ni entrega Android.</dd>
+<dd>La <a href="https://github.com/gnx-lab/gnx-hybrid/actions/runs/52371250928">matriz de <code>v0.8.2-rc.1</code></a> no creó borrador. En el segundo intento Apple Silicon pasó; Intel no recibió runner en ninguno de los dos intentos. No se observó un error de compilación para Intel.</dd>
+<dd>La <a href="https://github.com/gnx-lab/gnx-hybrid/actions/runs/52379453046">matriz de <code>v0.8.2-rc.2</code></a> mantiene las cinco plataformas. Compila el destino Intel desde Apple Silicon y exige comprobar la arquitectura y ejecutar el binario x86-64 mediante Rosetta antes de empaquetarlo. Cada paquete debe ejecutar un módulo WASI. El borrador requiere todas las sumas y el esquema RPC. Usa el perfil aislado <code>.fungi-nightly</code>; no reemplaza el canal estable ni entrega Android.</dd>
 <dt><strong data-state="outside" class="outside">Fuera de alcance</strong> Aceptación B3 instalada</dt>
 <dd>El instalador, la WSL, los Quadlets, el visor completo y la política de salida de red pertenecen a la aceptación de sus componentes y del producto integrado.</dd>
 </dl>

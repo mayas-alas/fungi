@@ -29,7 +29,7 @@ jobs:
             os: macos-26
             platform-name: macos-aarch64
           - rust-target: x86_64-apple-darwin
-            os: macos-15-intel
+            os: macos-26
             platform-name: macos-x86_64
           - rust-target: x86_64-pc-windows-msvc
             os: windows-latest
@@ -50,6 +50,15 @@ jobs:
         if: startsWith(matrix.os, 'macos-')
         run: |
           brew install protobuf
+
+      - name: Enable Intel smoke tests on Apple Silicon
+        if: matrix.rust-target == 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
+          /usr/bin/arch -x86_64 /usr/bin/true
 
       - name: Install Windows dependencies (NASM)
         if: matrix.os == 'windows-latest'
@@ -86,7 +95,14 @@ jobs:
           cargo build --locked --release --bin fungi --target ${{ matrix.rust-target }}
           binary="target/${{ matrix.rust-target }}/release/fungi"
           case '${{ matrix.rust-target }}' in *-windows-*) binary+=.exe;; esac
-          "$binary" --version | grep -F "$version"
+          launch=("$binary")
+          if [ '${{ matrix.rust-target }}' = x86_64-apple-darwin ]; then
+            /usr/bin/lipo -verify_arch x86_64 "$binary"
+            launch=(/usr/bin/arch -x86_64 "$binary")
+          fi
+          "${launch[@]}" --version | grep -F "$version"
+          printf '%s\n' '(module (func (export "_start")))' > release-smoke.wat
+          "${launch[@]}" run release-smoke.wat
 
       - name: Prepare Artifacts (Linux/macOS)
         if: matrix.os != 'windows-latest'
